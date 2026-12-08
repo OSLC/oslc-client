@@ -1,3 +1,19 @@
+# 4.3.1
+
+Turtle written with SPARQL-style directives now parses. No API change.
+
+- **rdflib `2.3.5` → `^2.4.2`.** Turtle 1.1 allows `PREFIX ex: <…>` and `BASE <…>` as well as
+  `@prefix ex: <…> .` and `@base <…> .`, and Jena-based servers write the SPARQL style. rdflib
+  before 2.4.2 rejected it on the first line, so every triple in such a response was lost:
+  `getResource` returned an empty resource, and `getIncomingLinks` fell back to the legacy LDM
+  form request. rdflib 2.4.2 parses both spellings
+  ([linkeddata/rdflib.js#880](https://github.com/linkeddata/rdflib.js/pull/880)).
+
+  Only Turtle responses were affected. The client asks for RDF/XML first by default, so this
+  showed up only against servers that cannot produce RDF/XML, or for callers that ask for Turtle.
+- **rdflib is a caret range rather than an exact pin**, so an application that also depends on
+  rdflib can share one copy instead of installing a second one under oslc-client.
+
 # 4.2.1
 
 Two content-negotiation bug fixes. No API change.
