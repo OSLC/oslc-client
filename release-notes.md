@@ -1,20 +1,61 @@
 
-# Unreleased
+# 5.0.0
 
-**Breaking.** Credentials are sent only to servers they are meant for.
+**Security release, with a breaking change.** Upgrade if your application can open a URL that
+comes from resource content, a user or an AI assistant. To keep signing in, you must now name
+your servers in `trustedOrigins`.
 
-- **`options.trustedOrigins` is now needed to sign in.** It lists the servers that may receive the
-  password or token. Any other server gets neither, whether it was reached directly or through a
-  link, a redirect, a `token_uri` or a login form, and `getAuthorization` is not called for it.
-  Include every server that handles sign-in, such as JTS, a Jazz Authorization Server or an
-  identity provider on another host. `ldmBaseUrl` is included automatically.
+## The vulnerability
+
+Earlier versions did not check which server they were signing in to. The client sent the user name
+and password it was created with to any server that asked for them. A server could be reached
+through a URL passed to the client, a redirect, or a sign-in address (`token_uri`) named in another
+server's response. An `Authorization` value from `getAuthorization` was also sent wherever that
+function supplied one, including after a redirect, unless the function checked the URL itself.
+
+OSLC resources link to other servers, and those links can be written by anyone who can edit a
+resource. Someone who got an application to open a link to a server they control could therefore
+receive the user's password or access token.
+
+**Affected:** all versions before 5.0.0. **Severity:** high. **Weakness:** CWE-522, insufficiently
+protected credentials.
+
+## The fix
+
+Credentials are now sent only to servers the application trusts. The client checks the scheme, host
+and port before every step that would send them, including after each redirect. Other servers can
+still be read, but without credentials. If one asks for them, the call fails with
+`UntrustedOriginError`.
+
+## Upgrading
+
+- **List your servers in `options.trustedOrigins`.** Without it, sign-in is refused. Include every
+  server that handles sign-in, such as JTS, a Jazz Authorization Server or an identity provider on
+  another host. `ldmBaseUrl` is included automatically.
 
       new OSLCClient(user, password, null, { trustedOrigins: ['https://elm.example.com'] })
 
-- **`options.approveOrigin`** asks about a server that is not listed, for applications that cannot
-  know their servers in advance.
-- **`UntrustedOriginError`** is raised when a server that is not trusted asks for credentials.
-- Also new: `client.trustOrigin(url)` and `client.isTrustedOrigin(url)`.
+- **If you cannot know the servers in advance,** use `options.approveOrigin` to ask the user. Show
+  them the `origin` that would receive the credentials, not just the link they opened, because a
+  familiar link can redirect elsewhere.
+- **Do not add a server to the list just because a resource links to it.** That would undo the fix.
+- **If an earlier version may have opened links to servers you do not control,** change the
+  password, or revoke the token, that it was using.
+- **Node.js 20.19, or 22.12 or later, is now required.** Earlier versions cannot load a current
+  dependency, so requests failed, often with the misleading "CookieJar is not a constructor".
+  The real reason is now reported. Requests made at the same time as a client's first one could
+  also fail that way, or lose their session cookies, on any version. That is fixed.
+
+There is no setting that restores the old behaviour. If you cannot upgrade yet, pass the client only
+URLs on servers you control. This does not protect against a redirect from one of those servers.
+
+Also new: `client.trustOrigin(url)` and `client.isTrustedOrigin(url)`. See "Trusted servers" in the
+README.
+
+## Credit
+
+Reported privately by Dmitry Sergeev (https://github.com/SergeevDmitry), found with mcp-scanner
+(https://github.com/devlab-group/mcp-scanner). Thank you.
 
 # 4.3.1
 

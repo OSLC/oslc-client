@@ -14,11 +14,15 @@ import { httpOrigin, compileTrustedOrigins, mayAskAbout } from './origins.js';
 // which prevents browser bundlers (esbuild/webpack) from processing this module.
 let wrapper, CookieJar, DOMParser;
 const isNodeEnvironment = typeof window === 'undefined';
-let _nodeModulesLoaded = false;
+let _nodeModules = null;
 
-async function ensureNodeModules() {
-    if (_nodeModulesLoaded) return;
-    _nodeModulesLoaded = true;
+/** Loads them once. Callers share the promise, so none proceeds early or misses a failure. */
+function ensureNodeModules() {
+    _nodeModules ??= loadNodeModules();
+    return _nodeModules;
+}
+
+async function loadNodeModules() {
     if (isNodeEnvironment) {
         const cookiejarSupport = await import('axios-cookiejar-support');
         wrapper = cookiejarSupport.wrapper;
@@ -406,13 +410,18 @@ export default class OSLCClient {
      */
     async _ensureInitialized() {
         if (this._initialized) return;
-        this._initialized = true;
+        this._initializing ??= this._initialize();
+        await this._initializing;
+    }
+
+    async _initialize() {
         await ensureNodeModules();
         if (isNodeEnvironment) {
             this.jar = this._options.cookieJar ?? new CookieJar();
             this.client.defaults.jar = this.jar;
             this.client = wrapper(this.client);
         }
+        this._initialized = true;
     }
 
     /**
