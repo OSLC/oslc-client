@@ -7,7 +7,8 @@ import Compact from './Compact.js';
 import RootServices from './RootServices.js';
 import ServiceProviderCatalog from './ServiceProviderCatalog.js';
 import ServiceProvider from './ServiceProvider.js';
-import { OSLCError, oslcErrorFrom, CredentialRejectedError } from './errors.js';
+import { OSLCError, oslcErrorFrom, CredentialRejectedError, UntrustedOriginError } from './errors.js';
+import { httpOrigin, compileTrustedOrigins, mayAskAbout } from './origins.js';
 
 // Conditional imports for Node.js only — loaded lazily to avoid top-level await
 // which prevents browser bundlers (esbuild/webpack) from processing this module.
@@ -161,6 +162,30 @@ export function isIdpUrl(url) {
 }
 
 /**
+ * fetch, reporting where the response really came from.
+ *
+ * A browser follows redirects inside fetch and axios does not expose the final URL, so without
+ * this a challenge from a redirect target looks as if the requested server had sent it. One
+ * function for the whole module, because axios caches an adapter per fetch function.
+ */
+async function fetchReportingFinalUrl(input, init) {
+    const response = await globalThis.fetch(input, init);
+    init?._oslcFinalUrl?.(response.url);
+    return response;
+}
+
+function removeAuthorization(config) {
+    if (typeof config.headers?.delete === 'function') {
+        config.headers.delete('Authorization');
+    } else if (config.headers) {
+        config.headers = Object.fromEntries(
+            Object.entries(config.headers).filter(([name]) => name.toLowerCase() !== 'authorization'));
+    }
+    delete config.auth;
+    delete config._oslcProviderAuth;
+}
+
+/**
  * An OSLCClient provides a simple interface to access OSLC resources
  * and perform operations like querying, creating, and updating resources.
  * It handles authentication, service provider discovery, and resource management.
@@ -188,6 +213,15 @@ export default class OSLCClient {
      *   the provider and make it single-flight. When it supplies a header, the built-in ladder
      *   stands down for that request and a rejected credential raises CredentialRejectedError
      *   after exactly one `forceRefresh` retry — it never falls back to Basic or ssoCallback.
+     *   Not consulted for a server that is not trusted.
+     * @param {string[]} [options.trustedOrigins] - Servers that may receive credentials, as URLs
+     *   (paths ignored) or `https://*.example.com`. Any other server gets none, whether it was
+     *   reached by a link, a redirect, a token_uri or a login form. `ldmBaseUrl` is included.
+     *   Without this or `approveOrigin`, no server gets any.
+     * @param {Function} [options.approveOrigin] - async ({ origin, url, requestedUrl }) => boolean.
+     *   Asked when a server that is not trusted wants credentials. Only `true` approves, and it
+     *   trusts that origin for the life of this client. Show the user `origin`, never
+     *   `requestedUrl`. Not asked for plain http, except loopback.
      */
     constructor(user, password, configuration_context = null, options = {}) {
         this.userid = user;
@@ -196,6 +230,11 @@ export default class OSLCClient {
         this.ssoCallback = options.ssoCallback ?? null;
         this._ldmBaseUrl = options.ldmBaseUrl || null;
         this._getAuthorization = options.getAuthorization ?? null;
+        this._approveOrigin = options.approveOrigin ?? null;
+        this._trustedOrigins = compileTrustedOrigins(options.trustedOrigins ?? []);
+        if (httpOrigin(this._ldmBaseUrl)) this._trustedOrigins.add(this._ldmBaseUrl);
+        /** Approval questions awaiting an answer, by origin, so parallel requests ask once. */
+        this._pendingApprovals = new Map();
         /**
          * JAS bearer tokens, keyed by token URI.
          *
@@ -243,6 +282,7 @@ export default class OSLCClient {
             // Default redirect behavior is 'follow' (same as XHR).
             baseConfig.adapter = 'fetch';
             baseConfig.withCredentials = true;
+            baseConfig.env = { ...axios.defaults.env, fetch: fetchReportingFinalUrl };
         }
         this.client = axios.create(baseConfig);
 
@@ -277,6 +317,22 @@ export default class OSLCClient {
             return config;
         });
 
+        // The last word on every outgoing request: whatever put a credential on it — the provider,
+        // a caller, LDMClient's pre-emptive Basic, a default header — it does not leave for a
+        // server that is not trusted. axios runs request interceptors last-registered-first, so
+        // this one must be registered BEFORE the provider's in order to run after it.
+        this.client.interceptors.request.use(config => {
+            if (!this._isTrusted(config.url, config)) removeAuthorization(config);
+            delete config._oslcFinalUrl;
+            if (!isNodeEnvironment) {
+                config.fetchOptions = {
+                    ...config.fetchOptions,
+                    _oslcFinalUrl: url => { if (url) config._oslcFinalUrl = url; },
+                };
+            }
+            return config;
+        });
+
         // Host-supplied credentials. Called before every request rather than in response to a
         // challenge: servers protected by a bearer token answer with an opaque 401 that
         // carries no usable signal, so the scheme is configured by the host, never negotiated.
@@ -285,6 +341,8 @@ export default class OSLCClient {
         // credential's lifetime and how to renew it.
         if (this._getAuthorization) {
             this.client.interceptors.request.use(async config => {
+                // Not even asked: a provider that ignores `url` would answer for any server.
+                if (!this._isTrusted(config.url, config)) return config;
                 let header;
                 try {
                     header = await this._getAuthorization({
@@ -358,6 +416,75 @@ export default class OSLCClient {
     }
 
     /**
+     * May this server receive this client's credentials without anyone being asked?
+     *
+     * @param {string} url
+     * @returns {boolean}
+     */
+    isTrustedOrigin(url) {
+        return this._isTrusted(url);
+    }
+
+    /**
+     * Trust a server with this client's credentials from now on. Call this for a server the user
+     * or an administrator named — never for one that was merely found in a link.
+     *
+     * @param {string} url - a URL on the server, or a `https://*.example.com` pattern
+     */
+    trustOrigin(url) {
+        this._trustedOrigins.add(url);
+    }
+
+    _originOf(url, config) {
+        return httpOrigin(url, config?.baseURL ?? (isNodeEnvironment ? undefined : window.location?.href));
+    }
+
+    _isTrusted(url, config) {
+        return this._trustedOrigins.matches(this._originOf(url, config));
+    }
+
+    /**
+     * A server that is not trusted wants credentials: ask the host, if it can be asked.
+     *
+     * Callers check _isTrusted first rather than awaiting this every time, so a trusted request
+     * stays synchronous up to its first network call, which is what coalesces parallel logins.
+     *
+     * @param {string} url - the URL that would receive them
+     * @param {Object} config - the request that led there
+     * @returns {Promise<void>} when approved
+     * @throws {UntrustedOriginError} otherwise
+     */
+    async _requireApproval(url, config) {
+        const origin = this._originOf(url, config);
+        const requestedUrl = config?._oslcRequestedUrl ?? config?.url ?? null;
+        if (origin && this._approveOrigin && mayAskAbout(origin)) {
+            let pending = this._pendingApprovals.get(origin);
+            if (!pending) {
+                pending = (async () => {
+                    try {
+                        const approved = await this._approveOrigin({ origin, url, requestedUrl }) === true;
+                        if (approved) this._trustedOrigins.add(origin);
+                        return approved;
+                    } catch (error) {
+                        oslcClientLogHttpError('approveOrigin failed, treating as refused', error);
+                        return false;
+                    } finally {
+                        // A refusal is not remembered: the user may choose to sign in later.
+                        this._pendingApprovals.delete(origin);
+                    }
+                })();
+                this._pendingApprovals.set(origin, pending);
+            }
+            if (await pending) return;
+        }
+
+        throw new UntrustedOriginError(
+            `Credentials not sent: ${origin ?? url} asked for them but is not a trusted origin. `
+            + 'If it belongs to your servers, add it to trustedOrigins.',
+            { origin, url, requestedUrl });
+    }
+
+    /**
      * Main auth dispatch — inspects response headers/status and routes to the
      * appropriate authentication handler. Re-dispatches after successful auth
      * to handle chained challenges.
@@ -378,6 +505,18 @@ export default class OSLCClient {
         const status = response?.status;
         const location = headers['location'];
 
+        // Judge the server that sent the challenge, which in a browser may not be the one asked.
+        if (this._isAuthChallenge(response)) {
+            const challenger = originalRequest?._oslcFinalUrl ?? originalRequest?.url;
+            if (!this._isTrusted(challenger, originalRequest)) {
+                await this._requireApproval(challenger, originalRequest);
+                // The provider was not consulted while this server was untrusted. Now it can be.
+                if (this._getAuthorization) {
+                    return this.client.request({ ...originalRequest, _oslcAuthHandled: false });
+                }
+            }
+        }
+
         // A request the provider authenticated does not go through the built-in ladder. Its
         // credential came from the host, so replaying userid/password would both fail and
         // destroy the header the provider set.
@@ -386,7 +525,7 @@ export default class OSLCClient {
         // with maxRedirects: 0 it is this library's ONLY redirect-following path. Standing down
         // in front of it returned the 302 itself to the caller, and getResource — which throws
         // only at status >= 400 — then read a redirect as if it were the resource.
-        if (originalRequest?._oslcProviderAuth && this._isProviderAuthChallenge(response)) {
+        if (originalRequest?._oslcProviderAuth && this._isAuthChallenge(response)) {
             return this._handleProviderRejection(response, originalRequest, cycle);
         }
 
@@ -407,6 +546,9 @@ export default class OSLCClient {
             const tokenUri = wwwAuthenticate.match(/token_uri="([^"]+)"/)?.[1];
             if (tokenUri) {
                 attempted.push('jas-bearer');
+                if (!this._isTrusted(tokenUri, originalRequest)) {
+                    await this._requireApproval(tokenUri, originalRequest);
+                }
                 try {
                     const retryResponse = await this._handleJasBearerAuth(originalRequest, tokenUri);
                     return this._handleAuthDispatch(retryResponse, cycle + 1, attempted);
@@ -431,11 +573,23 @@ export default class OSLCClient {
                     return this._handleAuthDispatch(retryResponse, cycle + 1, attempted);
                 } catch (ssoError) {
                     // SSO failed — fall through to exhausted
-                    return this._createAuthExhaustedRejection(response, attempted);
+                    return this._createAuthExhaustedRejection(response, attempted, ssoError);
                 }
             } else {
                 // Non-IdP redirect — follow it manually (normal redirect behavior)
-                const redirectConfig = { ...originalRequest, url: absoluteLocation, _oslcAuthHandled: false };
+                const redirectConfig = {
+                    ...originalRequest,
+                    url: absoluteLocation,
+                    _oslcAuthHandled: false,
+                    _oslcRequestedUrl: originalRequest._oslcRequestedUrl ?? originalRequest.url,
+                };
+                // A credential was accepted by the server that redirected, not by this one. If
+                // this one is trusted too, it can ask.
+                if (this._originOf(absoluteLocation) !== this._originOf(originalRequest.url, originalRequest)) {
+                    redirectConfig.headers = typeof originalRequest.headers?.concat === 'function'
+                        ? originalRequest.headers.concat() : { ...originalRequest.headers };
+                    removeAuthorization(redirectConfig);
+                }
                 // A forced refresh belongs to the one request that was challenged. Carrying it
                 // onto every subsequent hop would make the host re-issue a credential per hop,
                 // and would spend the next hop's refresh budget before it is challenged.
@@ -444,6 +598,8 @@ export default class OSLCClient {
                 if (status === 302 || status === 303) {
                     redirectConfig.method = 'get';
                     delete redirectConfig.data;
+                } else if (originalRequest._oslcCredentialsInBody && !this._isTrusted(absoluteLocation, originalRequest)) {
+                    await this._requireApproval(absoluteLocation, originalRequest);
                 }
                 const redirectResponse = await this.client.request(redirectConfig);
                 return redirectResponse; // Goes through interceptor — _oslcAuthHandled is false so auth dispatch runs
@@ -598,6 +754,9 @@ export default class OSLCClient {
                         'Content-Type': 'application/x-www-form-urlencoded',
                         'Accept': 'text/plain',
                     },
+                    _oslcCredentialsInBody: true,
+                    // A browser follows redirects itself, and repeats the body for a 307 or 308.
+                    ...(isNodeEnvironment ? {} : { fetchOptions: { redirect: 'error' } }),
                 }
             );
             this._jasBearerTokens.set(tokenUri, tokenResponse.data);
@@ -625,9 +784,21 @@ export default class OSLCClient {
      * @returns {Promise<Object>} Response from retrying the original request
      */
     async _handleSsoAuth(originalRequest, idpUrl, cycle) {
-        // In Node.js, try programmatic SSO first (follow IdP redirects, submit credentials)
+        // In Node.js, try programmatic SSO first (follow IdP redirects, submit credentials).
+        // isIdpUrl recognises a path, which any server can have, so it says nothing about trust.
+        // Refusing here still leaves ssoCallback, which sends nothing this client holds.
+        let refusal = null;
         if (isNodeEnvironment) {
-            const result = await this._attemptProgrammaticSso(originalRequest, idpUrl);
+            let result = null;
+            try {
+                if (!this._isTrusted(idpUrl, originalRequest)) {
+                    await this._requireApproval(idpUrl, originalRequest);
+                }
+                result = await this._attemptProgrammaticSso(originalRequest, idpUrl);
+            } catch (error) {
+                if (!(error instanceof UntrustedOriginError)) throw error;
+                refusal = error;
+            }
             if (result) {
                 return result;
             }
@@ -647,7 +818,7 @@ export default class OSLCClient {
             }
         }
 
-        throw new Error(`SSO authentication required but not handled: ${idpUrl}`);
+        throw refusal ?? new Error(`SSO authentication required but not handled: ${idpUrl}`);
     }
 
     /**
@@ -655,10 +826,11 @@ export default class OSLCClient {
      * chain, parsing the login form, and submitting credentials.
      *
      * @param {Object} originalRequest - The original axios request config
-     * @param {string} idpUrl - The Identity Provider URL
+     * @param {string} idpUrl - The Identity Provider URL, which the caller has checked is trusted
      * @returns {Promise<Object|null>} Response if successful, null if not supported
      */
     async _attemptProgrammaticSso(originalRequest, idpUrl) {
+        const requestedUrl = originalRequest._oslcRequestedUrl ?? originalRequest.url;
         try {
             // Step 1: Follow redirect chain to reach the login page
             let currentUrl = idpUrl;
@@ -670,7 +842,10 @@ export default class OSLCClient {
                     response = await this.client.get(currentUrl, {
                         maxRedirects: 0,
                         validateStatus: () => true,
+                        _oslcRequestedUrl: requestedUrl,
                     });
+                    // The response interceptor follows redirects, so this may be another page.
+                    currentUrl = response.config?.url ?? currentUrl;
                 } catch (error) {
                     // axios may throw on 3xx if base validateStatus rejects it
                     response = error.response;
@@ -699,6 +874,9 @@ export default class OSLCClient {
             if (!formData) return null;
 
             // Step 3: POST credentials to the form action
+            for (const url of [currentUrl, formData.action]) {
+                if (!this._isTrusted(url)) await this._requireApproval(url, originalRequest);
+            }
             const params = new URLSearchParams();
             for (const [name, value] of Object.entries(formData.fields)) {
                 params.append(name, value);
@@ -710,6 +888,15 @@ export default class OSLCClient {
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                 maxRedirects: 5,
                 validateStatus: () => true,
+                _oslcRequestedUrl: requestedUrl,
+                _oslcCredentialsInBody: true,
+                // These redirects are followed below the interceptors. A 307 or 308 repeats the
+                // body, and there is no waiting for an approval here.
+                beforeRedirect: next => {
+                    if (next.method !== 'GET' && next.method !== 'HEAD' && !this._isTrusted(next.href)) {
+                        throw new Error(`Refused to repeat the login form to ${httpOrigin(next.href)}`);
+                    }
+                },
             });
 
             // Step 4: Detect whether credentials were rejected
@@ -722,6 +909,7 @@ export default class OSLCClient {
             // Step 5: Success — retry the original request
             return await this.client.request(originalRequest);
         } catch (error) {
+            if (error instanceof UntrustedOriginError) throw error;
             console.warn('[_attemptProgrammaticSso] SSO attempt failed:', error.message);
             return null;
         }
@@ -842,8 +1030,8 @@ export default class OSLCClient {
         }
     }
 
-    _createAuthExhaustedRejection(response, attempted) {
-        const error = new Error('Authentication exhausted — all methods failed');
+    _createAuthExhaustedRejection(response, attempted, cause = undefined) {
+        const error = new Error('Authentication exhausted — all methods failed', cause ? { cause } : undefined);
         error.code = 'AUTH_EXHAUSTED';
         error.status = response?.status || 401;
         error.attempted = attempted;
@@ -874,7 +1062,7 @@ export default class OSLCClient {
      * @param {Object} response - Axios response object
      * @returns {boolean}
      */
-    _isProviderAuthChallenge(response) {
+    _isAuthChallenge(response) {
         const headers = response?.headers || {};
         const status = response?.status;
 
@@ -932,7 +1120,7 @@ export default class OSLCClient {
             // A truthy response is not proof of success: a challenge resolves rather than
             // rejects (401 passes validateStatus, and a JEE-forms challenge is a 200), and the
             // retry carries _oslcAuthHandled so the interceptor hands it straight back.
-            if (retryResponse && !this._isProviderAuthChallenge(retryResponse)) {
+            if (retryResponse && !this._isAuthChallenge(retryResponse)) {
                 // _oslcAuthHandled also kept the retry out of dispatch, so a redirect on the
                 // refreshed request has not been followed yet. Hand it back to dispatch.
                 if (retryResponse.status >= 300 && retryResponse.status < 400 && retryResponse.headers?.location) {

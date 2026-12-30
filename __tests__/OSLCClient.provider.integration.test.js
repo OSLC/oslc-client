@@ -28,6 +28,7 @@ describe('provider over a real socket', () => {
   it('attaches the provider header to a real request', async () => {
     ctx = await startServer('GOOD');
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: [ctx.url],
       getAuthorization: async () => 'Bearer GOOD',
     });
 
@@ -41,6 +42,7 @@ describe('provider over a real socket', () => {
     ctx = await startServer('GOOD');
     let calls = 0;
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: [ctx.url],
       // First answer is stale; the refresh supplies the one the server accepts.
       getAuthorization: async ({ forceRefresh }) => {
         calls++;
@@ -60,6 +62,7 @@ describe('provider over a real socket', () => {
   it('raises CredentialRejectedError when the refreshed credential is refused too', async () => {
     ctx = await startServer('GOOD');
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: [ctx.url],
       getAuthorization: async () => 'Bearer WRONG',
     });
 
@@ -72,7 +75,7 @@ describe('provider over a real socket', () => {
 
   it('leaves a declining provider to the built-in mechanisms', async () => {
     ctx = await startServer('NEVER');
-    const client = new OSLCClient('u', 'p', null, { getAuthorization: async () => null });
+    const client = new OSLCClient('u', 'p', null, { trustedOrigins: [ctx.url], getAuthorization: async () => null });
 
     // Basic is attempted and refused, so this ends in the usual exhausted rejection —
     // the point is that the ladder ran at all.
@@ -129,6 +132,7 @@ describe('provider-authenticated requests are not cut off from the rest of dispa
     });
 
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: [ctx.origin],
       getAuthorization: async () => 'Bearer T',
     });
 
@@ -153,6 +157,7 @@ describe('provider-authenticated requests are not cut off from the rest of dispa
 
     let ssoCallbackCalls = 0;
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: [ctx.origin],
       getAuthorization: async () => 'Bearer T',
       ssoCallback: async () => { ssoCallbackCalls += 1; return null; },
     });
@@ -182,6 +187,7 @@ describe('provider-authenticated requests are not cut off from the rest of dispa
     });
 
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: [ctx.origin],
       getAuthorization: async () => 'Bearer T',
       ssoCallback: () => { throw new Error('ssoCallback must not run for a provider-authenticated request'); },
     });
@@ -210,6 +216,7 @@ describe('provider-authenticated requests are not cut off from the rest of dispa
     });
 
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: [ctx.origin],
       getAuthorization: async () => 'Bearer T',
     });
 
@@ -243,6 +250,7 @@ describe('provider-authenticated requests are not cut off from the rest of dispa
     });
 
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: [bearerHost.origin, basicHost.origin],
       getAuthorization: async ({ url }) => (url.startsWith(bearerHost.origin) ? 'Bearer T' : null),
     });
 
@@ -270,6 +278,7 @@ describe('provider-authenticated requests are not cut off from the rest of dispa
     });
 
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: [start.origin, other.origin],
       getAuthorization: async ({ url }) => (url.startsWith(start.origin) ? 'Bearer T' : null),
     });
 

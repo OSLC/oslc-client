@@ -10,7 +10,7 @@ describe("OSLCClient tests", () => {
     /* runs once before all tests */
     const userId = process.env.USER_ID || "admin";
     const password = process.env.PASSWORD || "admin";
-    client = new OSLCClient(userId, password);
+    client = new OSLCClient(userId, password, null, { trustedOrigins: [baseURI] });
   });
   beforeEach(() => {
     /* runs before each test */

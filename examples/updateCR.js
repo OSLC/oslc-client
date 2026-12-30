@@ -24,7 +24,7 @@ var changeRequestID = args[2];	// Work Item/Change Request id to change
 var userId = args[3];		    // the user login name
 var password = args[4];			// User's password
 
-var client = new OSLCClient(userId, password);
+var client = new OSLCClient(userId, password, null, { trustedOrigins: [serverURI] });
 
 // Connect to the OSLC server, use a service provider container, and do some
 // operations on resources. All operations are asynchronous but often have 

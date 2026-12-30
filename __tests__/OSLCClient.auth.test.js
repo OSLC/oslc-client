@@ -92,7 +92,7 @@ describe('auth dispatch', () => {
 
     beforeEach(async () => {
         jest.clearAllMocks();
-        client = new OSLCClient('user', 'pass');
+        client = new OSLCClient('user', 'pass', null, { trustedOrigins: ['https://server.example.com'] });
         await client._ensureInitialized();
     });
 
@@ -308,7 +308,7 @@ describe('auth dispatch', () => {
 
         test('SSO retry — surfaces the 403, and SSO is not blamed', async () => {
             const ssoCallback = jest.fn(async () => true);
-            const ssoClient = new OSLCClient('user', 'pass', null, { ssoCallback });
+            const ssoClient = new OSLCClient('user', 'pass', null, { ssoCallback, trustedOrigins: ['https://server.example.com'] });
 
             const originalConfig = { url: 'https://server.example.com/ldx/discover-links', method: 'post', headers: {} };
             const unauthorizedResponse = { status: 401, headers: {}, config: originalConfig, data: '' };
@@ -340,7 +340,7 @@ describe('auth dispatch', () => {
 
         test('an SSO callback failure is still reported as an SSO failure', async () => {
             const ssoCallback = jest.fn(async () => { throw new Error('popup blocked'); });
-            const ssoClient = new OSLCClient('user', 'pass', null, { ssoCallback });
+            const ssoClient = new OSLCClient('user', 'pass', null, { ssoCallback, trustedOrigins: ['https://server.example.com'] });
 
             const originalConfig = { url: 'https://server.example.com/rm/resources/1', method: 'get', headers: {} };
             const unauthorizedResponse = { status: 401, headers: {}, config: originalConfig, data: '' };
@@ -436,7 +436,7 @@ describe('programmatic SSO', () => {
 
     beforeEach(async () => {
         jest.clearAllMocks();
-        client = new OSLCClient('ssouser', 'ssopass');
+        client = new OSLCClient('ssouser', 'ssopass', null, { trustedOrigins: ['https://adfs.example.com'] });
         await client._ensureInitialized();
     });
 

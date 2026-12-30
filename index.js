@@ -27,7 +27,7 @@ export { default as LDMClient } from './LDMClient.js';
 export { INVERSE_LINK_TYPES } from './LDMClient.js';
 // Pure data, no dependencies — importable on its own by clients that want only the table.
 export { LINK_PROFILE, LINK_OWNER_DOMAIN, BUILTIN_INVERSE_LABELS, DOMAIN } from './link-profile.js';
-export { OSLCError, PreconditionFailedError, ConflictError, CredentialRejectedError, oslcErrorFrom } from './errors.js';
+export { OSLCError, PreconditionFailedError, ConflictError, CredentialRejectedError, UntrustedOriginError, oslcErrorFrom } from './errors.js';
 export { default as OSLCResource } from './OSLCResource.js';
 export { default as ServiceProvider } from './ServiceProvider.js';
 export { default as Compact } from './Compact.js';

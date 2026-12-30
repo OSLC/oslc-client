@@ -15,7 +15,9 @@ describe('JAS bearer auth', () => {
   let client;
 
   beforeEach(() => {
-    client = new OSLCClient('jamsden', 'secret');
+    client = new OSLCClient('jamsden', 'secret', null, {
+      trustedOrigins: ['https://jazz.example.com', 'https://other.example.com'],
+    });
     client.client.post = jest.fn().mockResolvedValue({ data: 'TOKEN-1' });
     client.client.request = jest.fn().mockResolvedValue({ status: 200, config: {} });
   });

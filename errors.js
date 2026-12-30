@@ -48,6 +48,22 @@ export class CredentialRejectedError extends OSLCError {
 }
 
 /**
+ * A server that is not trusted with this client's credentials asked for them. Nothing was sent.
+ *
+ * `origin` is the server that would have received them, which after a redirect is not the one in
+ * `requestedUrl`. Show the user `origin`.
+ */
+export class UntrustedOriginError extends OSLCError {
+  constructor(message, { origin = null, requestedUrl = null, ...options } = {}) {
+    super(message, options);
+    this.name = 'UntrustedOriginError';
+    this.code = 'UNTRUSTED_ORIGIN';
+    this.origin = origin;
+    this.requestedUrl = requestedUrl;
+  }
+}
+
+/**
  * Build the appropriate OSLCError subclass from an axios rejection or a
  * resolved response object.
  *

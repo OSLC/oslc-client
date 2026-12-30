@@ -18,7 +18,7 @@ var workItemId = args[2];   // an RTC work item ID (dcterms:identifier)
 var userId = args[3]		// the user login name
 var password = args[4]		// User's password
 
-const client = new OSLCClient(userId, password);
+const client = new OSLCClient(userId, password, null, { trustedOrigins: [baseURL] });
 
 console.log(`querying: ${workItemId} in ${projectArea}`)
 

@@ -17,7 +17,7 @@ var resourceURI = args[0];	// the resource to read
 var userId = args[1]		// the user login name
 var password = args[2]		// User's password
 
-var client = new OSLCClient(userId, password, 'https://elmdemo.smartfacts.com:9443/gc/configuration/44283'); // there server will be unknown in this case
+var client = new OSLCClient(userId, password, 'https://elmdemo.smartfacts.com:9443/gc/configuration/44283', { trustedOrigins: [resourceURI] }); // there server will be unknown in this case
 
 console.log(`reading: ${resourceURI}`)
 

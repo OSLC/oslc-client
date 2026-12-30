@@ -27,7 +27,10 @@ Or, from a workspace monorepo, add a file dependency in your `package.json`:
 ```js
 import OSLCClient from 'oslc-client';
 
-const client = new OSLCClient('user', 'password');
+// Credentials are sent only to the servers listed here.
+const client = new OSLCClient('user', 'password', null, {
+  trustedOrigins: ['https://example.com']
+});
 
 // Connect to a server and select a service provider
 await client.use('https://example.com/ccm', 'My Project', 'CM');
@@ -58,9 +61,9 @@ await client.deleteResource(resource);
 import OSLCClient from 'oslc-client';
 ```
 
-#### `new OSLCClient(user, password, configurationContext?)`
+#### `new OSLCClient(user, password, configurationContext?, options?)`
 
-Creates a client instance. An axios HTTP client is configured internally with cookie jar support (Node.js) or `withCredentials` (browser). If `configurationContext` is provided, a `Configuration-Context` header is sent with every request.
+Creates a client instance. An axios HTTP client is configured internally with cookie jar support (Node.js) or `withCredentials` (browser). If `configurationContext` is provided, a `Configuration-Context` header is sent with every request. Signing in requires [`options.trustedOrigins`](#trusted-servers).
 
 #### Host-supplied credentials
 
@@ -69,6 +72,7 @@ with a username and password. Supply the credential yourself:
 
 ```javascript
 const client = new OSLCClient(user, password, configContext, {
+  trustedOrigins: ['https://oauth-protected.example.com'],
   getAuthorization: async ({ url, forceRefresh }) => {
     // Inspect the URL: one axios instance reaches more than one host, and returning a
     // credential for a host it does not belong to is worse than returning none.
@@ -79,7 +83,7 @@ const client = new OSLCClient(user, password, configContext, {
 });
 ```
 
-The provider is called before every request. **oslc-client caches nothing** — memoize in your
+The provider is called before every request to a [trusted server](#trusted-servers). **oslc-client caches nothing** — memoize in your
 provider, because only you know the credential's lifetime.
 
 **Your provider must be single-flight.** Callers commonly issue requests in parallel; without
@@ -277,7 +281,28 @@ The client handles authentication transparently via an axios response intercepto
 
 Two SSO paths complete the ladder: a redirect to a known identity provider is followed programmatically on Node, and `options.ssoCallback` is offered the request URL as a last resort so the host can authenticate the user interactively.
 
-No additional configuration is needed for these; provide your credentials to the constructor and authentication is handled automatically.
+Provide your credentials to the constructor and authentication is handled automatically, for the servers you trust with them.
+
+### Trusted servers
+
+A server that asks for credentials is not necessarily one they belong to. List the servers that may receive them:
+
+```javascript
+const client = new OSLCClient(user, password, null, {
+  trustedOrigins: ['https://elm.example.com', 'https://*.jazz.example.com'],
+  // Optional: ask the user about a server that is not listed.
+  approveOrigin: async ({ origin, url, requestedUrl }) => askUser(origin)
+});
+```
+
+- Scheme, host and port must match; paths are ignored. `https://*.example.com` matches subdomains, not `example.com` itself. `ldmBaseUrl` is included automatically.
+- List every server that handles sign-in, such as JTS, a Jazz Authorization Server or an identity provider on another host.
+- A server that is not trusted still receives the request, but no password, token or `Authorization` header. If it asks for credentials, the call rejects with `UntrustedOriginError` (`code: 'UNTRUSTED_ORIGIN'`), whose `origin` is the server that asked.
+- An identity provider that is not trusted gives `AUTH_EXHAUSTED` with that error as its `cause`, after offering `ssoCallback` if there is one.
+- `approveOrigin` is called at most once at a time per server. Only `true` approves, for the life of the client. Show the user `origin`: after a redirect it differs from `requestedUrl`. Return `false` for requests the user did not start. It is not called for plain `http`, except on loopback.
+- `client.trustOrigin(url)` adds a server later, and `client.isTrustedOrigin(url)` checks one.
+
+**Without `trustedOrigins` or `approveOrigin`, no server receives credentials.** Only unprotected resources can be read.
 
 Servers that accept only a bearer token -- anything behind an OAuth 2.0 issuer -- have no username and password to give, so the credential comes from the host instead, through the `getAuthorization` option: see [Host-supplied credentials](#host-supplied-credentials). When your provider supplies a header for a request, every mechanism above stands down for that request and a rejected credential raises `CredentialRejectedError` rather than falling back to Basic.
 

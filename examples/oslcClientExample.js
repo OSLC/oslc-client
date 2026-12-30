@@ -16,7 +16,7 @@ var password = args[4]		// User's password
 
 
 console.log('Initializing OSLC client...');
-const client = new OSLCClient(userId, password);
+const client = new OSLCClient(userId, password, null, { trustedOrigins: [baseURI] });
 
 try {
     console.log('Setting up the service provider...');

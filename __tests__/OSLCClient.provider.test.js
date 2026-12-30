@@ -21,6 +21,7 @@ async function runRequestInterceptors(client, config) {
 describe('getAuthorization provider', () => {
   it('attaches the header the provider returns, verbatim', async () => {
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: ['https://example.com', 'https://a.example'],
       getAuthorization: async () => 'Bearer abc123',
     });
 
@@ -34,6 +35,7 @@ describe('getAuthorization provider', () => {
 
   it('clears config.auth, which axios would otherwise apply after interceptors and overwrite the header', async () => {
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: ['https://example.com', 'https://a.example'],
       getAuthorization: async () => 'Bearer abc123',
     });
 
@@ -48,6 +50,7 @@ describe('getAuthorization provider', () => {
 
   it('leaves the request untouched when the provider declines, so the existing ladder still runs', async () => {
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: ['https://example.com', 'https://a.example'],
       getAuthorization: async () => null,
     });
 
@@ -64,6 +67,7 @@ describe('getAuthorization provider', () => {
   it('passes the request URL to the provider so a host can choose a credential per server', async () => {
     const seen = [];
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: ['https://example.com', 'https://a.example'],
       getAuthorization: async ({ url, forceRefresh }) => { seen.push({ url, forceRefresh }); return null; },
     });
 
@@ -81,6 +85,7 @@ describe('dispatch stand-down', () => {
   it('does not run Basic or ssoCallback when the provider authenticated the request', async () => {
     const ssoCallback = jest.fn();
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: ['https://example.com', 'https://a.example'],
       getAuthorization: async () => 'Bearer abc123',
       ssoCallback,
     });
@@ -97,7 +102,7 @@ describe('dispatch stand-down', () => {
   });
 
   it('still runs the existing ladder when the provider did not authenticate the request', async () => {
-    const client = new OSLCClient('u', 'p', null, { getAuthorization: async () => null });
+    const client = new OSLCClient('u', 'p', null, { trustedOrigins: ['https://example.com', 'https://a.example'], getAuthorization: async () => null });
     client._retryAfterAuth = jest.fn().mockResolvedValue(null);
 
     await client._handleAuthDispatch(
@@ -114,6 +119,7 @@ describe('dispatch stand-down', () => {
   it('raises CredentialRejectedError on a jauth challenge at a non-401 status, without entering JAS bearer auth', async () => {
     const jauth = 'jauth realm="x", token_uri="https://example.com/oidc/token"';
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: ['https://example.com', 'https://a.example'],
       getAuthorization: async () => 'Bearer T',
     });
     // Mocked, not merely spied: if the fix regresses, the real handler would POST the
@@ -153,6 +159,7 @@ describe('provider refresh', () => {
   it('asks the provider once for a fresh credential and retries once', async () => {
     const calls = [];
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: ['https://example.com', 'https://a.example'],
       getAuthorization: async ({ forceRefresh }) => { calls.push(forceRefresh); return 'Bearer t'; },
     });
     client._retryAfterAuth = jest.fn().mockResolvedValue({ status: 200, config: {} });
@@ -168,7 +175,7 @@ describe('provider refresh', () => {
   });
 
   it('raises CredentialRejectedError when the retry transport-fails (_retryAfterAuth resolves null)', async () => {
-    const client = new OSLCClient('u', 'p', null, { getAuthorization: async () => 'Bearer t' });
+    const client = new OSLCClient('u', 'p', null, { trustedOrigins: ['https://example.com', 'https://a.example'], getAuthorization: async () => 'Bearer t' });
     client._retryAfterAuth = jest.fn().mockResolvedValue(null);
 
     await expect(client._handleAuthDispatch(
@@ -182,7 +189,7 @@ describe('provider refresh', () => {
   });
 
   it('raises CredentialRejectedError when the retried request is refused again', async () => {
-    const client = new OSLCClient('u', 'p', null, { getAuthorization: async () => 'Bearer t' });
+    const client = new OSLCClient('u', 'p', null, { trustedOrigins: ['https://example.com', 'https://a.example'], getAuthorization: async () => 'Bearer t' });
     // The real _retryAfterAuth RESOLVES a 401: validateStatus treats 401 as success, and the
     // retry carries _oslcAuthHandled so the interceptor passes it through. Mocking null here
     // would assert against a shape this method never returns for a repeated rejection.
@@ -198,7 +205,7 @@ describe('provider refresh', () => {
   });
 
   it('does not retry a request that already used a refreshed credential', async () => {
-    const client = new OSLCClient('u', 'p', null, { getAuthorization: async () => 'Bearer t' });
+    const client = new OSLCClient('u', 'p', null, { trustedOrigins: ['https://example.com', 'https://a.example'], getAuthorization: async () => 'Bearer t' });
     client._retryAfterAuth = jest.fn();
 
     await expect(client._handleAuthDispatch(
@@ -209,7 +216,7 @@ describe('provider refresh', () => {
   });
 
   it('passes a successful response through without retrying', async () => {
-    const client = new OSLCClient('u', 'p', null, { getAuthorization: async () => 'Bearer t' });
+    const client = new OSLCClient('u', 'p', null, { trustedOrigins: ['https://example.com', 'https://a.example'], getAuthorization: async () => 'Bearer t' });
     client._retryAfterAuth = jest.fn();
 
     const ok = { status: 200, headers: {}, config: { url: 'https://example.com/r', _oslcProviderAuth: true } };
@@ -219,7 +226,7 @@ describe('provider refresh', () => {
   });
 
   it('passes a non-401 failure through unchanged, so a 403 is not misreported as a credential rejection', async () => {
-    const client = new OSLCClient('u', 'p', null, { getAuthorization: async () => 'Bearer t' });
+    const client = new OSLCClient('u', 'p', null, { trustedOrigins: ['https://example.com', 'https://a.example'], getAuthorization: async () => 'Bearer t' });
     client._retryAfterAuth = jest.fn();
 
     const forbidden = { status: 403, headers: {}, config: { url: 'https://example.com/r', _oslcProviderAuth: true } };
@@ -233,6 +240,7 @@ describe('provider failure', () => {
   it('surfaces a provider error as CredentialRejectedError rather than falling back to Basic', async () => {
     const cause = new Error('user cancelled the login');
     const client = new OSLCClient('u', 'p', null, {
+      trustedOrigins: ['https://example.com', 'https://a.example'],
       getAuthorization: async () => { throw cause; },
     });
 

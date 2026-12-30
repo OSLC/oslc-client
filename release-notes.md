@@ -1,3 +1,21 @@
+
+# Unreleased
+
+**Breaking.** Credentials are sent only to servers they are meant for.
+
+- **`options.trustedOrigins` is now needed to sign in.** It lists the servers that may receive the
+  password or token. Any other server gets neither, whether it was reached directly or through a
+  link, a redirect, a `token_uri` or a login form, and `getAuthorization` is not called for it.
+  Include every server that handles sign-in, such as JTS, a Jazz Authorization Server or an
+  identity provider on another host. `ldmBaseUrl` is included automatically.
+
+      new OSLCClient(user, password, null, { trustedOrigins: ['https://elm.example.com'] })
+
+- **`options.approveOrigin`** asks about a server that is not listed, for applications that cannot
+  know their servers in advance.
+- **`UntrustedOriginError`** is raised when a server that is not trusted asks for credentials.
+- Also new: `client.trustOrigin(url)` and `client.isTrustedOrigin(url)`.
+
 # 4.3.1
 
 Turtle written with SPARQL-style directives now parses. No API change.
